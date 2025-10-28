@@ -1,0 +1,214 @@
+-- Made by DevKing
+-- the v2 for now.
+
+--> variables and imports
+local game = game
+local workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local Drawing = Drawing
+
+--> constants
+local REFRESH_DELAY = 0.006
+local JSON_INDENT = "  "
+local GUI_WIDTH = 260
+local GUI_HEIGHT = 90
+local GUI_MARGIN = 20
+
+--> wait for workspace to load
+while not workspace or #workspace:GetChildren() == 0 do
+    warn("[DevKing Dumper] Waiting for workspace to populate...")
+    task.wait(0.25)
+end
+
+--> helpers
+local function vector3_to_table(v)
+    return v and {X = v.X, Y = v.Y, Z = v.Z} or nil
+end
+
+local function color3_to_table(c)
+    return c and {R = c.R, G = c.G, B = c.B} or nil
+end
+
+local function safe_cframe_to_table(cf)
+    if typeof(cf) ~= "CFrame" then return nil end
+    local look = cf.LookVector
+    local right = cf.RightVector
+    local up = cf.UpVector
+    return {
+        X = cf.Position.X, Y = cf.Position.Y, Z = cf.Position.Z,
+        R00 = right.X, R01 = up.X, R02 = look.X,
+        R10 = right.Y, R11 = up.Y, R12 = look.Y,
+        R20 = right.Z, R21 = up.Z, R22 = look.Z
+    }
+end
+
+local function json_escape(str)
+    str = tostring(str or "")
+    return str:gsub("\\", "\\\\")
+              :gsub("\"", "\\\"")
+              :gsub("\n", "\\n")
+              :gsub("\r", "\\r")
+              :gsub("\t", "\\t")
+end
+
+local function to_json(tbl, indent)
+    indent = indent or ""
+    local pieces = {"{\n"}
+    local next_indent = indent .. JSON_INDENT
+
+    for k, v in pairs(tbl) do
+        local key_str = "\"" .. json_escape(k) .. "\": "
+        if type(v) == "table" then
+            table.insert(pieces, next_indent .. key_str .. to_json(v, next_indent) .. ",\n")
+        elseif type(v) == "string" then
+            table.insert(pieces, next_indent .. key_str .. "\"" .. json_escape(v) .. "\",\n")
+        else
+            table.insert(pieces, next_indent .. key_str .. tostring(v) .. ",\n")
+        end
+    end
+    table.insert(pieces, indent .. "}")
+    return table.concat(pieces)
+end
+
+--> GUI setup
+local camera = workspace.CurrentCamera
+while not camera do
+    task.wait(0.1)
+    camera = workspace.CurrentCamera
+end
+
+local gui_bg = Drawing.new("Square")
+gui_bg.Filled = true
+gui_bg.Transparency = 0.8
+gui_bg.Color = Color3.fromRGB(15, 15, 15)
+gui_bg.Size = Vector2.new(GUI_WIDTH, GUI_HEIGHT)
+gui_bg.Position = Vector2.new(camera.ViewportSize.X - GUI_WIDTH - GUI_MARGIN, GUI_MARGIN)
+gui_bg.Visible = true
+
+local gui_title = Drawing.new("Text")
+gui_title.Text = "[DevKing Dumper v2]"
+gui_title.Position = Vector2.new(gui_bg.Position.X + 10, gui_bg.Position.Y + 8)
+gui_title.Color = Color3.fromRGB(255, 255, 255)
+gui_title.Outline = true
+gui_title.Visible = true
+
+local progress_bg = Drawing.new("Square")
+progress_bg.Filled = true
+progress_bg.Color = Color3.fromRGB(40, 40, 40)
+progress_bg.Size = Vector2.new(GUI_WIDTH - 40, 10)
+progress_bg.Position = Vector2.new(gui_bg.Position.X + 20, gui_bg.Position.Y + 45)
+progress_bg.Visible = true
+
+local progress_bar = Drawing.new("Square")
+progress_bar.Filled = true
+progress_bar.Color = Color3.fromRGB(0, 180, 255)
+progress_bar.Size = Vector2.new(0, 10)
+progress_bar.Position = progress_bg.Position
+progress_bar.Visible = true
+
+local progress_text = Drawing.new("Text")
+progress_text.Text = "Progress: 0%"
+progress_text.Position = Vector2.new(gui_bg.Position.X + 20, gui_bg.Position.Y + 65)
+progress_text.Color = Color3.fromRGB(255, 255, 255)
+progress_text.Outline = true
+progress_text.Visible = true
+
+--> core dump logic
+local function is_valid_part(obj)
+    if not obj or not obj.ClassName then return false end
+    local cname = obj.ClassName
+    return (
+        cname == "Part" or cname == "MeshPart" or cname == "WedgePart" or
+        cname == "TrussPart" or cname == "CornerWedgePart" or
+        cname == "UnionOperation" or cname == "BasePart"
+    )
+end
+
+local function is_valid_script(obj)
+    if not obj or not obj.ClassName then return false end
+    return (obj:IsA("Script") or obj:IsA("LocalScript") or obj:IsA("ModuleScript"))
+end
+
+local function collect_data()
+    local all = workspace:GetDescendants()
+    local parts, scripts = {}, {}
+
+    for _, obj in ipairs(all) do
+        if is_valid_part(obj) then
+            table.insert(parts, obj)
+        elseif is_valid_script(obj) then
+            table.insert(scripts, obj)
+        end
+    end
+
+    local total = #parts + #scripts
+    if total == 0 then
+        warn("[DevKing Dumper] Nothing found.")
+        gui_title.Text = "[Nothing Found]"
+        return
+    end
+
+    print(string.format("[DevKing Dumper] Found %d total objects. Dumping...", total))
+
+    local dump_parts, dump_scripts = {}, {}
+    for i, obj in ipairs(parts) do
+        local cf_table = safe_cframe_to_table(obj.CFrame)
+        local pinfo = {
+            Name = obj.Name or "Unknown",
+            ClassName = obj.ClassName,
+            Size = vector3_to_table(obj.Size),
+            Position = vector3_to_table(obj.Position),
+            CFrame = cf_table,
+            Color = color3_to_table(obj.Color),
+            Transparency = obj.Transparency or 0,
+            Anchored = obj.Anchored or false,
+            CanCollide = obj.CanCollide or false,
+            Material = tostring(obj.Material)
+        }
+
+        dump_parts[tostring(i)] = pinfo
+
+        local percent = (i / total)
+        progress_bar.Size = Vector2.new(progress_bg.Size.X * percent, 10)
+        progress_text.Text = string.format("Progress: %.1f%%", percent * 100)
+        task.wait(REFRESH_DELAY)
+    end
+
+    for i, scr in ipairs(scripts) do
+        local src = "-- cannot decompile"
+        local ok, result = pcall(function()
+            if decompile then
+                return decompile(scr)
+            end
+        end)
+        if ok and result then src = result end
+
+        local sdata = {
+            Name = scr.Name or "UnnamedScript",
+            ClassName = scr.ClassName,
+            Source = src
+        }
+        dump_scripts[tostring(i)] = sdata
+        task.wait(REFRESH_DELAY)
+    end
+
+    local final_data = {
+        Parts = dump_parts,
+        Scripts = dump_scripts
+    }
+
+    local json_result = to_json(final_data)
+    setclipboard(json_result)
+    print(string.format("[DevKing Dumper] Dump complete. %d items copied to clipboard.", total))
+    gui_title.Text = "[Dump Complete]"
+    progress_bar.Color = Color3.fromRGB(0, 255, 100)
+    progress_text.Text = string.format("Dumped %d total items!", total)
+end
+
+--> run safely
+local ok, err = pcall(collect_data)
+if not ok then
+    warn("[DevKing Dumper] Error: " .. tostring(err))
+    gui_title.Text = "[Error Occurred]"
+    progress_bar.Color = Color3.fromRGB(255, 50, 50)
+end
